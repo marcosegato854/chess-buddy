@@ -58,6 +58,17 @@ export class BoardScreen {
     this.actionArea.replaceChildren(...children.filter((child): child is Node | string => !!child));
   }
 
+  /** Variant of the arrangement, as a class of the main area. */
+  layout(name: string, on = true) {
+    this.root.querySelector('.game')!.classList.toggle(name, on);
+  }
+
+  /** Puts other controls in the place of the moves. */
+  custom(content: Node) {
+    this.step = null;
+    this.stripArea.replaceChildren(content);
+  }
+
   /** Shows a short text instead of the moves. */
   note(...children: Child[]) {
     this.step = null;

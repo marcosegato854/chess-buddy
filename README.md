@@ -5,9 +5,11 @@ Un compagno di allenamento per gli scacchi, pensato per chi è intorno ai 700 di
 - **Puzzle**: ogni volta una posizione nuova, in quattro passi: i tuoi pezzi in presa, i bersagli, la minaccia avversaria, la mossa migliore. Un cronometro misura il tempo di riflessione e si ferma mentre leggi le spiegazioni.
 - **Aperture**: Italiana, Vienna e Gambetto di donna col Bianco; Caro-Kann, Siciliana e Slava col Nero. Ogni mossa è spiegata, comprese le alternative più tentanti.
 - **Partita**: una partita intera contro Stockfish, su quattro livelli, con un voto e una spiegazione per ogni mossa e un riepilogo finale. Con *Prova* esplori le varianti senza toccare la partita.
+- **Analizza**: importa le tue partite da Chess.com (basta il nome utente) o da un PGN. Ogni mossa riceve un voto, con grafico, precisione e momenti chiave.
+- **Componi**: crea una posizione qualsiasi, con la barra di valutazione, poi analizzala o giocala contro Stockfish.
 - **Esplora**: muovi entrambi i colori, con il nome dell'apertura, le mosse migliori, le risposte di teoria e tutte le varianti provate.
 
-Su PC le frecce `←` e `→` scorrono le mosse e il tasto destro disegna frecce sulla scacchiera.
+Su PC le frecce `←` e `→` scorrono le mosse. Con il tasto destro disegni frecce (trascinando) ed evidenzi caselle (con un clic); `Shift`, `Alt` e `Ctrl` cambiano colore e un clic sinistro cancella tutto.
 
 Bao, il panda, fa da coach in tutte le sezioni.
 

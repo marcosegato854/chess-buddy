@@ -29,6 +29,21 @@ interface Position {
 
 type SavedTree = [uci: string, children: SavedTree[]];
 
+interface Saved {
+  fen?: string;
+  side: Side;
+  tree: SavedTree;
+  path: string[];
+}
+
+function loadSaved(): Saved | null {
+  try {
+    return JSON.parse(localStorage.getItem(SAVE_KEY) ?? 'null') as Saved | null;
+  } catch {
+    return null;
+  }
+}
+
 export interface ExploreOptions {
   title: string;
   back: string | (() => void);
@@ -52,7 +67,10 @@ export function exploreScreen(root: HTMLElement, options: ExploreOptions): () =>
   const screen = new BoardScreen(root, options);
   const evalBar = new EvalBar();
   screen.above.append(evalBar.element);
-  const start: Position = { fen: options.fen ?? START, ply: null, parent: null, children: [], next: null };
+  const saved = options.persistent ? loadSaved() : null;
+  /** A new position replaces the variations kept from another one. */
+  const kept = saved && (!options.fen || options.fen === saved.fen) ? saved : null;
+  const start: Position = { fen: options.fen ?? kept?.fen ?? START, ply: null, parent: null, children: [], next: null };
   let current = start;
   let side = options.side;
   let book: Book | null = null;
@@ -96,21 +114,21 @@ export function exploreScreen(root: HTMLElement, options: ExploreOptions): () =>
     if (!options.persistent) return;
     const pack = (position: Position): SavedTree => [position.ply?.uci ?? '', position.children.map(pack)];
     try {
-      localStorage.setItem(SAVE_KEY, JSON.stringify({ side, tree: pack(start), path: pathTo(current).map((p) => p.ply!.uci) }));
+      localStorage.setItem(SAVE_KEY, JSON.stringify({ fen: start.fen, side, tree: pack(start), path: pathTo(current).map((p) => p.ply!.uci) } satisfies Saved));
     } catch {
       // Storage unavailable: the variations last until the page is closed.
     }
   }
 
   function restore() {
+    if (!kept) return;
     try {
-      const saved = JSON.parse(localStorage.getItem(SAVE_KEY) ?? 'null') as { side: Side; tree: SavedTree; path: string[] } | null;
-      if (!saved) return;
       const unpack = (parent: Position, children: SavedTree[]) => children.forEach(([uci, rest]) => unpack(add(parent, uci), rest));
-      unpack(start, saved.tree[1]);
-      current = saved.path.reduce(add, start);
-      side = saved.side === 'black' ? 'black' : 'white';
+      unpack(start, kept.tree[1]);
+      current = kept.path.reduce(add, start);
+      side = kept.side === 'black' ? 'black' : 'white';
       screen.board.orient(side);
+      evalBar.turn(side);
     } catch {
       start.children = [];
       start.next = null;
@@ -151,8 +169,13 @@ export function exploreScreen(root: HTMLElement, options: ExploreOptions): () =>
     return h(
       'section',
       { class: 'ideas' },
-      h('h3', {}, engine ? `Le idee migliori per il ${white ? 'Bianco' : 'Nero'}` : 'Stockfish sta guardando…'),
       h(
+        'div',
+        { class: 'ideas-head' },
+        h('h3', {}, !showHelp ? 'Idee nascoste: prova a trovarle tu' : engine ? `Le idee migliori per il ${white ? 'Bianco' : 'Nero'}` : 'Stockfish sta guardando…'),
+        h('button', { type: 'button', class: 'text-button', onclick: toggleHelp }, showHelp ? 'Nascondi' : 'Mostra'),
+      ),
+      showHelp && h(
         'div',
         { class: 'options' },
         ...(engine ?? []).map(({ move, cp }, i) => option(move, nameOf(move), white ? cp : -cp, i === 0)),
@@ -168,7 +191,8 @@ export function exploreScreen(root: HTMLElement, options: ExploreOptions): () =>
     const grade = ply?.grade && GRADES[ply.grade];
 
     const bubble: (Node | string)[] = [];
-    if (!ply) bubble.push(h('p', {}, 'Muovi sia il Bianco sia il Nero. Torna indietro e prova un’altra mossa: le varianti restano tutte qui.'));
+    if (!ply && start.fen !== START) bubble.push(h('p', {}, 'Questa è la posizione di partenza. Muovi entrambi i colori e guarda come cambia la barra.'));
+    else if (!ply) bubble.push(h('p', {}, 'Muovi sia il Bianco sia il Nero. Torna indietro e prova un’altra mossa: le varianti restano tutte qui.'));
     else if (ply.grade) {
       const text = explainPly(ply, game);
       bubble.push(h('p', {}, text.startsWith(ply.san) ? '' : h('strong', {}, `${ply.san} `), text));
@@ -182,7 +206,7 @@ export function exploreScreen(root: HTMLElement, options: ExploreOptions): () =>
       : '';
     screen.heading(name, grade && h('span', { class: 'pill graded', style: `--grade: ${grade.colour}` }, `${ply!.san} · ${grade.label}`));
     screen.say(
-      over ? h('p', {}, over) : showHelp ? ideas(engine) : '',
+      over ? h('p', {}, over) : ideas(engine),
       variants,
       bubble.length ? coach(moodFor(ply ? ply.grade : 'good'), '', ...bubble) : '',
     );
@@ -204,16 +228,14 @@ export function exploreScreen(root: HTMLElement, options: ExploreOptions): () =>
       options.exitLabel && typeof options.back === 'function' ? primary(options.exitLabel, options.back) : '',
       tool('back', 'Indietro', () => go(position.parent!), !position.parent),
       tool('next', 'Avanti', () => go(position.next!), !position.next),
-      tool('eye', showHelp ? 'Nascondi' : 'Aiuti', () => {
-        showHelp = !showHelp;
-        render();
-      }),
+      options.exitLabel ? '' : tool('edit', 'Componi', `#/componi/${encodeURIComponent(position.fen)}`),
       options.exitLabel ? '' : tool('flip', 'Gira', () => {
         side = side === 'white' ? 'black' : 'white';
         screen.board.orient(side);
+        evalBar.turn(side);
         save();
       }),
-      options.exitLabel ? '' : tool('restart', 'Da capo', askReset, !start.children.length),
+      options.exitLabel ? '' : tool('restart', 'Da capo', askReset, !start.children.length && start.fen === START),
     );
     draw(null);
 
@@ -244,19 +266,33 @@ export function exploreScreen(root: HTMLElement, options: ExploreOptions): () =>
     screen.strip(labels.map((label, i) => ({ label, grade: line[i]!.ply!.grade })), active, (i) => go(line[i] ?? start));
   }
 
+  function toggleHelp() {
+    showHelp = !showHelp;
+    render();
+  }
+
+  function reset(fen: string) {
+    start.fen = fen;
+    start.children = [];
+    start.next = null;
+    go(start);
+  }
+
   function askReset() {
-    screen.say(coach('think', 'Ricominciamo?', h('p', {}, 'Cancello tutte le varianti provate su questa scacchiera.')));
+    const custom = start.fen !== START;
+    screen.say(coach('think', 'Ricominciamo?', h('p', {}, custom ? 'Cancello le varianti. Vuoi tenere questa posizione o tornare a quella iniziale?' : 'Cancello tutte le varianti provate su questa scacchiera.')));
     screen.actions(
-      primary('Sì, da capo', () => {
-        start.children = [];
-        start.next = null;
-        go(start);
+      primary(custom ? 'Tienila' : 'Sì, da capo', () => reset(start.fen)),
+      custom && button('Iniziale', () => {
+        history.replaceState(null, '', '#/esplora');
+        reset(START);
       }),
-      button('No, torna', render),
+      button('No', render),
     );
   }
 
-  if (options.persistent) restore();
+  evalBar.turn(side);
+  restore();
   if (options.moves) {
     const positions = [start];
     for (const uci of options.moves) positions.push(add(positions.at(-1)!, uci));

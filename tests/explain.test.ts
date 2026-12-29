@@ -61,7 +61,7 @@ describe('explanations', () => {
       return openingProblems(history.slice(0, -1), history.at(-1)!)[0];
     };
     expect(problem('e4', 'e5', 'Qh5')).toContain('donna troppo presto');
-    expect(problem('e4', 'e5', 'Ke2')).toContain('arrocco');
+    expect(problem('e4', 'e5', 'Ke2')).toContain("diritto all'arrocco");
     expect(problem('e4', 'e5', 'Nf3', 'Nc6', 'Ng1')).toContain('stesso pezzo');
     expect(problem('e4', 'e5', 'Nf3')).toBeUndefined();
   });

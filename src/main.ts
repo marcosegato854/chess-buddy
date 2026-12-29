@@ -7,7 +7,11 @@ import { Chess } from 'chess.js';
 import { LEVEL_RANGE, type Level } from './cases.ts';
 import { actions, h, icon, page, type IconName } from './dom.ts';
 import { exploreScreen } from './explore-view.ts';
-import { gameScreen, hasOpenGame } from './game-view.ts';
+import { editorScreen } from './editor-view.ts';
+import { gameSetupScreen } from './game-setup.ts';
+import { hasOpenGame } from './game-state.ts';
+import { gameScreen } from './game-view.ts';
+import { importScreen } from './import-view.ts';
 import { uciOf } from './moves.ts';
 import { dueLines, openingScreen, openingsScreen, trainUrl } from './openings-view.ts';
 import { findOpening, lineMoves, type Line, type Opening } from './openings.ts';
@@ -23,6 +27,17 @@ const SECTIONS: { id: string; label: string; icon: IconName }[] = [
   { id: 'partita', label: 'Partita', icon: 'board' },
   { id: 'esplora', label: 'Esplora', icon: 'explore' },
 ];
+
+/** Every section of the address, with the tab it belongs to. */
+const PARENT_TAB: Record<string, string> = {
+  '': '',
+  puzzle: 'puzzle',
+  aperture: 'aperture',
+  partita: 'partita',
+  analisi: 'partita',
+  esplora: 'esplora',
+  componi: 'esplora',
+};
 
 const app = document.querySelector<HTMLElement>('#app')!;
 const root = h('div', { class: 'screen' });
@@ -43,7 +58,7 @@ function homeScreen() {
   const [first] = due;
   let suggestion = { text: 'Sono Bao, il tuo coach. Scaldiamoci con un puzzle?', href: '#/puzzle/easy', label: 'Inizia un puzzle' };
   if (hasOpenGame()) {
-    suggestion = { text: 'Hai una partita in sospeso. La finiamo?', href: '#/partita', label: 'Riprendi la partita' };
+    suggestion = { text: 'Hai una partita in sospeso. La finiamo?', href: '#/partita/gioca', label: 'Riprendi la partita' };
   } else if (first) {
     suggestion = {
       text: `Hai ${due.length === 1 ? 'una linea' : `${due.length} linee`} da ripassare: bastano un paio di minuti.`,
@@ -65,7 +80,9 @@ function homeScreen() {
         tile('puzzle', 'puzzle', 'Puzzle', 'Pericoli, minacce e colpi'),
         tile('aperture', 'book', 'Aperture', 'Il tuo repertorio, spiegato'),
         tile('partita', 'board', 'Partita', 'Un voto a ogni mossa'),
+        tile('analisi', 'graph', 'Analizza', 'Le tue partite di Chess.com'),
         tile('esplora', 'explore', 'Esplora', 'Muovi tu entrambi i colori'),
+        tile('componi', 'edit', 'Componi', 'Crea la tua posizione'),
       ),
       h(
         'footer',
@@ -78,6 +95,15 @@ function homeScreen() {
       ),
     ),
   );
+}
+
+/** A position from the address bar; null when it is not valid. */
+function decodeFen(encoded: string): string | null {
+  try {
+    return new Chess(decodeURIComponent(encoded)).fen();
+  } catch {
+    return null;
+  }
 }
 
 /** The free board: on its own, from an opening, along a line, or from a position. */
@@ -93,13 +119,17 @@ function openExplore(opening: Opening | undefined, line: Line | undefined, id: s
       ...(line && played ? { at: Number(played) } : {}),
     });
   }
-  if (id === 'fen') {
-    try {
-      const fen = new Chess(decodeURIComponent(encodedFen)).fen();
-      return exploreScreen(root, { title: 'Esplora', back: '#/puzzle', side: fen.split(' ')[1] === 'b' ? 'black' : 'white', fen });
-    } catch {
-      // Not a valid position: fall back to the free board.
-    }
+  // "posizione" comes from the editor and is kept on the device, "fen" is a passing look.
+  const fen = id === 'posizione' || id === 'fen' ? decodeFen(encodedFen) : null;
+  if (fen) {
+    const kept = id === 'posizione';
+    return exploreScreen(root, {
+      title: 'La tua posizione',
+      back: kept ? '#/componi' : '#/puzzle',
+      side: fen.split(' ')[1] === 'b' ? 'black' : 'white',
+      fen,
+      persistent: kept,
+    });
   }
   return exploreScreen(root, { title: 'Esplora', back: '#/', side: 'white', persistent: true });
 }
@@ -109,9 +139,9 @@ function route() {
   cleanup = undefined;
   window.scrollTo(0, 0);
   const [section = '', id = '', lineId, mode] = location.hash.replace(/^#\/?/, '').split('/');
-  const known = SECTIONS.some((s) => s.id === section) ? section : '';
+  const known = section in PARENT_TAB ? section : '';
   tabs.forEach((tab, i) => {
-    if (SECTIONS[i]!.id === known) tab.setAttribute('aria-current', 'page');
+    if (SECTIONS[i]!.id === PARENT_TAB[known]) tab.setAttribute('aria-current', 'page');
     else tab.removeAttribute('aria-current');
   });
 
@@ -124,7 +154,13 @@ function route() {
     if (opening && line && (mode === 'impara' || mode === 'memoria')) cleanup = trainScreen(root, opening, line, mode);
     else if (!openingScreen(root, id)) openingsScreen(root);
   } else if (known === 'partita') {
-    cleanup = gameScreen(root, opening && line ? { opening, line } : undefined);
+    if (opening && line) cleanup = gameScreen(root, { opening, line }) ?? undefined;
+    else if (id === 'gioca') cleanup = gameScreen(root, 'game') ?? gameSetupScreen(root);
+    else gameSetupScreen(root, (id === 'posizione' && decodeFen(lineId ?? '')) || undefined);
+  } else if (known === 'analisi') {
+    cleanup = (id === 'vedi' && gameScreen(root, 'analysis')) || importScreen(root);
+  } else if (known === 'componi') {
+    cleanup = editorScreen(root, decodeFen(id) ?? undefined);
   } else if (known === 'esplora') {
     cleanup = openExplore(opening, line, id, lineId, mode);
   } else {

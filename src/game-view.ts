@@ -1,116 +1,63 @@
 import { Chess } from 'chess.js';
 import { assess, betterMove, EvalBar, explainPly, gradeShapes, gradeTitle, moodFor, plyOf, type Ply } from './assessment.ts';
-import { arrow, circle, type Side } from './board.ts';
-import { actions, button, h, header, page, primary, tool } from './dom.ts';
+import { arrow, circle } from './board.ts';
+import { loadBook } from './book.ts';
+import { button, h, primary, tool } from './dom.ts';
 import { analyse, evaluate } from './engine.ts';
 import { describeMove, explainGood } from './explain.ts';
 import { exploreScreen } from './explore-view.ts';
-import { accuracy, GRADES, isError, pickMove, type Grade } from './grading.ts';
+import { BOTS, loadGame, replay, saveGame, START, type GameState, type Slot } from './game-state.ts';
+import { isError, pickMove } from './grading.ts';
 import { playUci, sanOf } from './moves.ts';
 import { lineMoves, type Line, type Opening } from './openings.ts';
 import { coach, type Mood } from './panda.ts';
+import { describeOutcome, outcomeFor } from './pgn.ts';
+import { gameReport, turningPoints, type ReportOptions } from './report.ts';
 import { BoardScreen, numbered } from './screen.ts';
 
-type BotLevel = 'calm' | 'medium' | 'tough' | 'max';
-
-interface Bot {
-  label: string;
-  text: string;
-  depth: number;
-  /** See pickMove: 0 always plays the best move found. */
-  temperature: number;
-}
-
-const BOTS: Record<BotLevel, Bot> = {
-  calm: { label: 'Tranquillo', text: 'Sbaglia spesso: impara a punirlo', depth: 4, temperature: 150 },
-  medium: { label: 'Medio', text: 'Qualche errore a partita', depth: 4, temperature: 90 },
-  tough: { label: 'Tosto', text: 'Regala poco', depth: 5, temperature: 45 },
-  max: { label: 'Stockfish', text: 'Non perdona nulla', depth: 14, temperature: 0 },
-};
-
-interface GameState {
-  level: BotLevel;
-  side: Side;
-  /** Stop after a mistake and offer to take it back. */
-  coaching: boolean;
-  /** Half-moves that come from an opening line: not graded. */
-  bookPlies: number;
-  plies: Ply[];
-  resigned?: boolean;
-}
-
-const START = new Chess().fen();
-const SAVE_KEY = 'chess-buddy:game';
 const MIN_BOT_DELAY = 600;
 
-function loadGame(): GameState | null {
-  try {
-    const saved = JSON.parse(localStorage.getItem(SAVE_KEY) ?? 'null') as GameState | null;
-    if (!saved || !(saved.level in BOTS)) return null;
-    const game = new Chess();
-    for (const ply of saved.plies) playUci(game, ply.uci);
-    return saved;
-  } catch {
-    return null;
-  }
-}
+export type GameSource = Slot | { opening: Opening; line: Line };
 
-/** A game left halfway on this device. */
-export function hasOpenGame(): boolean {
-  const state = loadGame();
-  if (!state?.plies.length || state.resigned) return false;
-  const game = new Chess();
-  for (const ply of state.plies) playUci(game, ply.uci);
-  return !game.isGameOver();
-}
+/**
+ * Plays the saved game, reviews the imported one, or plays on from an opening line
+ * (which is not saved). Returns null when there is nothing to show.
+ */
+export function gameScreen(root: HTMLElement, source: GameSource): (() => void) | null {
+  const slot = typeof source === 'string' ? source : null;
+  const state = typeof source === 'string' ? loadGame(source) : fromLine(source.opening, source.line);
+  if (!state) return null;
 
-function saveGame(state: GameState | null) {
-  try {
-    if (state) localStorage.setItem(SAVE_KEY, JSON.stringify(state));
-    else localStorage.removeItem(SAVE_KEY);
-  } catch {
-    // Storage unavailable: the game lasts until the page is closed.
-  }
-}
-
-/** Full game screen. With an opening line, the game starts from its final position and is not saved. */
-export function gameScreen(root: HTMLElement, practice?: { opening: Opening; line: Line }): () => void {
   let cleanup = () => {};
-  const back = practice ? `#/aperture/${practice.opening.id}` : '#/';
-
-  const open = (state: GameState) => {
+  const back = typeof source === 'string' ? (source === 'analysis' ? '#/analisi' : '#/partita') : `#/aperture/${source.opening.id}`;
+  const open = (current: GameState) => {
     cleanup();
-    cleanup = playGame(root, state, {
+    cleanup = playGame(root, current, {
       back,
-      persistent: !practice,
-      restart,
+      slot,
+      restart: () => {
+        if (typeof source !== 'string') open(fromLine(source.opening, source.line));
+        else {
+          if (source === 'game') saveGame('game', null);
+          location.hash = back;
+        }
+      },
       explore: (at, attempt) => {
         cleanup();
         cleanup = exploreScreen(root, {
           title: 'Prova mosse',
-          back: () => open(state),
-          exitLabel: 'Alla partita',
-          side: state.side,
-          moves: state.plies.map((ply) => ply.uci),
+          back: () => open(current),
+          exitLabel: current.imported ? 'All’analisi' : 'Alla partita',
+          side: current.side,
+          fen: current.start ?? START,
+          moves: current.plies.map((ply) => ply.uci),
           at,
           attempt,
         });
       },
     });
   };
-  const restart = () => {
-    if (practice) open(fromLine(practice.opening, practice.line));
-    else {
-      saveGame(null);
-      cleanup();
-      cleanup = () => {};
-      setupScreen(root, open);
-    }
-  };
-
-  const saved = practice ? null : loadGame();
-  if (saved) open(saved);
-  else restart();
+  open(state);
   return () => cleanup();
 }
 
@@ -121,70 +68,60 @@ function fromLine(opening: Opening, line: Line): GameState {
   return { level: 'medium', side: opening.side, coaching: true, bookPlies: plies.length, plies };
 }
 
-function setupScreen(root: HTMLElement, start: (state: GameState) => void) {
-  const radio = (name: string, value: string, label: string, text: string, checked: boolean) =>
-    h('label', { class: 'card choice' }, h('input', { type: 'radio', name, value, checked }), h('strong', {}, label), text && h('span', { class: 'muted' }, text));
-
-  const coaching = h('input', { type: 'checkbox', checked: true });
-  const form = h(
-    'form',
-    { class: 'setup' },
-    h('fieldset', {}, h('legend', {}, 'Avversario'), h('div', { class: 'cards' }, ...Object.entries(BOTS).map(([id, bot]) => radio('level', id, bot.label, bot.text, id === 'calm')))),
-    h('fieldset', {}, h('legend', {}, 'Il tuo colore'), h('div', { class: 'cards thirds' }, radio('side', 'white', 'Bianco', '', true), radio('side', 'black', 'Nero', '', false), radio('side', 'random', 'A caso', '', false))),
-    h('label', { class: 'card toggle' }, coaching, h('span', {}, h('strong', {}, 'Fermami quando sbaglio'), h('span', { class: 'muted' }, 'Ti spiego l’errore e puoi riprovare la mossa.'))),
-    actions(h('button', { type: 'submit', class: 'button primary' }, 'Inizia la partita')),
-  );
-  form.addEventListener('submit', (event) => {
-    event.preventDefault();
-    const data = new FormData(form);
-    const chosen = data.get('side') as string;
-    const side = chosen === 'random' ? (Math.random() < 0.5 ? 'white' : 'black') : (chosen as Side);
-    start({ level: data.get('level') as BotLevel, side, coaching: coaching.checked, bookPlies: 0, plies: [] });
-  });
-
-  root.replaceChildren(
-    header('Partita'),
-    page(coach('happy', 'Giochiamo una partita?', h('p', {}, 'Do un voto a ogni tua mossa e ti spiego il perché. Alla fine rivediamo insieme i momenti chiave.')), form),
-  );
-}
-
 interface GameLinks {
   back: string;
-  persistent: boolean;
+  /** Where the game is saved; null when it is not. */
+  slot: Slot | null;
   restart: () => void;
   /** Opens the free board after `at` half-moves, optionally trying a move. */
   explore: (at: number, attempt?: string) => void;
 }
 
 function playGame(root: HTMLElement, state: GameState, links: GameLinks): () => void {
+  const { plies, imported } = state;
   const bot = BOTS[state.level];
-  const screen = new BoardScreen(root, { title: `Partita · ${bot.label}`, back: links.back, side: state.side });
+  const start = state.start ?? START;
+  const me = state.side === 'white' ? 'w' : 'b';
+  const screen = new BoardScreen(root, {
+    title: imported ? `${imported.white} – ${imported.black}` : `Partita · ${bot.label}`,
+    back: links.back,
+    side: state.side,
+  });
   const { board } = screen;
   const evalBar = new EvalBar();
+  evalBar.turn(state.side);
   screen.above.append(evalBar.element);
-  const me = state.side === 'white' ? 'w' : 'b';
-  const { plies } = state;
-  const game = new Chess();
-  for (const ply of plies) playUci(game, ply.uci);
+  const game = replay(state);
 
   /** Changes whenever the position does, so that late engine answers are dropped. */
   let token = 0;
   let disposed = false;
+  /** On phones the summary covers the board: at the end of a game it waits to be asked. */
+  let reportOpen = imported !== undefined;
   /** Goes back to the live game after looking at an earlier move. */
   let resume = next;
 
-  const isMine = (index: number) => (index % 2 === 0) === (me === 'w');
-  const isOver = () => state.resigned === true || game.isGameOver();
-  const save = () => links.persistent && saveGame(state);
+  const isMine = (index: number) => plies[index]?.before.split(' ')[1] === me;
+  const isOver = () => imported !== undefined || state.resigned === true || game.isGameOver();
+  const save = () => links.slot && saveGame(links.slot, state);
+  const report: ReportOptions = {
+    plies,
+    isMine,
+    names: imported
+      ? { mine: state.side === 'white' ? imported.white : imported.black, theirs: state.side === 'white' ? imported.black : imported.white }
+      : { mine: 'Tu', theirs: bot.label },
+    select: showReview,
+  };
 
   async function grade(ply: Ply) {
-    const done = await assess(ply);
-    save();
-    return done;
+    const known = ply.grade;
+    await assess(ply);
+    if (!known) save();
+    return ply;
   }
 
   function drawStrip(active = plies.length - 1) {
-    const labels = numbered(START, plies.map((ply) => ply.san));
+    const labels = numbered(start, plies.map((ply) => ply.san));
     screen.strip(
       plies.map((ply, i) => ({ label: labels[i]!, grade: ply.grade })),
       active,
@@ -193,7 +130,9 @@ function playGame(root: HTMLElement, state: GameState, links: GameLinks): () => 
   }
 
   const speak = (ply: Ply, ...more: (Node | string)[]) => {
-    const speech = coach(moodFor(ply.grade), '', h('p', {}, explainPly(ply, game)), ...more);
+    const theirs = !isMine(plies.indexOf(ply));
+    const mood = theirs && ply.grade ? (isError(ply.grade) ? 'cheer' : 'think') : moodFor(ply.grade);
+    const speech = coach(mood, '', h('p', {}, explainPly(ply, game, theirs)), ...more);
     speech.querySelector('h2')!.append(gradeTitle(ply));
     return speech;
   };
@@ -245,7 +184,12 @@ function playGame(root: HTMLElement, state: GameState, links: GameLinks): () => 
       }
       if (last?.grade) screen.say(speak(last, ...more));
       else {
-        if (!more.length) more.push(h('p', {}, plies.length ? 'L’apertura è finita: ora tocca alle tue idee.' : 'Occupa il centro, sviluppa i pezzi e arrocca presto.'));
+        if (!more.length) {
+          let tip = 'Occupa il centro, sviluppa i pezzi e arrocca presto.';
+          if (plies.length) tip = 'L’apertura è finita: ora tocca alle tue idee.';
+          else if (start !== START) tip = 'Guarda prima scacchi, catture e minacce.';
+          more.push(h('p', {}, tip));
+        }
         screen.say(coach('think', 'Tocca a te', ...more));
       }
       drawStrip();
@@ -356,19 +300,29 @@ function playGame(root: HTMLElement, state: GameState, links: GameLinks): () => 
   }
 
   function showReview(index: number) {
-    token++;
+    const current = ++token;
+    screen.layout('report', false);
     const ply = plies[index];
-    board.askMove(ply?.after ?? START, (uci) => links.explore(index + 1, uci), ply?.uci);
-    if (ply) {
-      const best = ply.best?.[0];
-      board.arrows([...gradeShapes(ply), ...(best && ply.grade !== 'best' ? [arrow(best, 'green')] : [])]);
-      evalBar.show(ply.cp, me);
-      const better = betterMove(ply);
-      screen.say(speak(ply, better ? h('p', { class: 'better' }, better) : ''), h('p', { class: 'muted' }, 'Muovi un pezzo per provare una variante da qui.'));
-    } else {
-      screen.say(coach('happy', 'La posizione iniziale', h('p', {}, 'Vai avanti per rivedere la partita mossa per mossa.')));
+    board.askMove(ply?.after ?? start, (uci) => links.explore(index + 1, uci), ply?.uci);
+
+    const describe = () => {
+      if (!ply) {
+        screen.say(coach('happy', 'La posizione iniziale', h('p', {}, 'Vai avanti per rivedere la partita mossa per mossa.')));
+      } else {
+        const best = ply.best?.[0];
+        board.arrows([...gradeShapes(ply), ...(best && ply.grade !== 'best' ? [arrow(best, 'green')] : [])]);
+        evalBar.show(ply.cp, me);
+        const better = betterMove(ply, !isMine(index));
+        screen.say(speak(ply, better ? h('p', { class: 'better' }, better) : ''), h('p', { class: 'muted' }, 'Muovi un pezzo per provare una variante da qui.'));
+      }
+      drawStrip(index);
+    };
+    describe();
+    if (ply && !ply.grade && index >= state.bookPlies) {
+      void grade(ply).then(() => {
+        if (current === token && !disposed) describe();
+      }, () => {});
     }
-    drawStrip(index);
     screen.actions(
       primary(isOver() ? 'Riepilogo' : 'Alla partita', () => resume()),
       tool('back', 'Indietro', () => showReview(index - 1), index < 0),
@@ -378,67 +332,72 @@ function playGame(root: HTMLElement, state: GameState, links: GameLinks): () => 
   }
 
   function resultText(): { title: string; mood: Mood } {
+    if (imported) {
+      const outcome = outcomeFor(imported, state.side);
+      const ending = imported.termination || (game.isCheckmate() ? 'checkmate' : '');
+      return { title: describeOutcome({ ...imported, termination: ending }, state.side), mood: outcome === 'win' ? 'cheer' : outcome === 'loss' ? 'oops' : 'happy' };
+    }
     if (state.resigned) return { title: 'Hai abbandonato', mood: 'happy' };
     if (game.isCheckmate()) return game.turn() === me ? { title: 'Scacco matto: questa volta ha vinto lui', mood: 'oops' } : { title: 'Scacco matto, hai vinto!', mood: 'cheer' };
     return { title: game.isStalemate() ? 'Patta per stallo' : 'Patta', mood: 'happy' };
   }
 
+  /** The last named position of the game. */
+  async function openingName(): Promise<string> {
+    if (start !== START) return '';
+    const book = await loadBook().catch(() => null);
+    return plies.map((ply) => book?.name(ply.after) ?? '').findLast(Boolean) ?? '';
+  }
+
   async function finish() {
-    resume = () => void finish();
+    resume = () => {
+      reportOpen = true;
+      void finish();
+    };
     const current = ++token;
-    board.show(game.fen(), plies.at(-1)?.uci);
     const { title, mood } = resultText();
-    screen.say(coach(mood, title, h('p', {}, 'Preparo il riepilogo…')));
-    screen.actions(h('p', { class: 'waiting' }, 'Do un voto alle ultime mosse…'));
+    const toGrade = plies.slice(state.bookPlies);
+    const isCurrent = () => current === token && !disposed;
+    board.show(game.fen(), plies.at(-1)?.uci);
     drawStrip();
-    try {
-      for (const ply of plies.slice(state.bookPlies)) await grade(ply);
-    } catch {
-      // Without the engine the summary shows only the moves already graded.
+
+    if (toGrade.some((ply) => !ply.grade)) {
+      const bar = h('i', {});
+      const counter = h('p', {}, '');
+      screen.say(coach('think', imported ? 'Studio la partita…' : title, counter, h('div', { class: 'progress' }, bar)));
+      screen.actions(h('p', { class: 'waiting' }, 'Intanto puoi già scorrere le mosse'));
+      try {
+        for (const [i, ply] of toGrade.entries()) {
+          if (disposed) return;
+          const known = ply.grade;
+          await grade(ply);
+          if (!isCurrent() || known) continue;
+          counter.textContent = `Do un voto a ogni mossa: ${i + 1} di ${toGrade.length}`;
+          bar.style.width = `${((i + 1) / toGrade.length) * 100}%`;
+          drawStrip();
+        }
+      } catch {
+        // Without the engine the summary shows only the moves already graded.
+      }
     }
-    if (current !== token || disposed) return;
+    const opening = await openingName();
+    if (!isCurrent()) return;
     evalBar.show(plies.at(-1)?.cp, me);
 
-    const graded = plies.map((ply, index) => ({ ply, index })).filter(({ ply }) => ply.grade);
-    const mine = graded.filter(({ index }) => isMine(index));
-    const precision = (list: typeof graded) => `${accuracy(list.map(({ ply }) => ply.loss ?? 0))}%`;
-    const worst = mine
-      .filter(({ ply }) => isError(ply.grade!))
-      .sort((a, b) => b.ply.loss! - a.ply.loss!)
-      .slice(0, 3)
-      .sort((a, b) => a.index - b.index);
-    const counts = (Object.keys(GRADES) as Grade[]).map((id) => {
-      const count = mine.filter(({ ply }) => ply.grade === id).length;
-      return h('li', { style: `--grade: ${GRADES[id].colour}`, class: count ? '' : 'none' }, h('b', {}, GRADES[id].symbol), h('span', {}, GRADES[id].label), h('strong', {}, String(count)));
-    });
-    const moment = ({ ply, index }: (typeof graded)[number]) =>
-      h(
-        'button',
-        { type: 'button', class: 'moment', onclick: () => showReview(index) },
-        h('b', { style: `--grade: ${GRADES[ply.grade!].colour}` }, GRADES[ply.grade!].symbol),
-        h('span', {}, `Mossa ${Math.floor(index / 2) + 1}: ${ply.san}`),
-        ply.best?.[0] && h('span', { class: 'muted' }, `meglio ${sanOf(ply.before, ply.best[0])}`),
-      );
-
     let comment = 'Partita troppo breve per un giudizio.';
-    if (worst.length) comment = 'Ecco i momenti in cui la partita poteva cambiare. Toccali per rivederli.';
-    else if (mine.length) comment = state.resigned ? 'Fin qui non avevi fatto errori seri.' : 'Nessun errore serio: gran bella partita!';
+    if (turningPoints(report).length) comment = 'Ecco i momenti in cui la partita poteva cambiare: toccali per rivederli.';
+    else if (plies.some((ply, i) => ply.grade && isMine(i))) comment = state.resigned ? 'Fin qui non avevi fatto errori seri.' : 'Nessun errore serio: gran bella partita!';
 
-    screen.say(
-      coach(mood, title, h('p', {}, comment)),
-      mine.length
-        ? h(
-            'div',
-            { class: 'accuracy' },
-            h('div', {}, h('strong', {}, precision(mine)), h('span', { class: 'muted' }, 'La tua precisione')),
-            h('div', {}, h('strong', {}, precision(graded.filter(({ index }) => !isMine(index)))), h('span', { class: 'muted' }, 'Avversario')),
-          )
-        : '',
-      worst.length ? h('div', { class: 'moments' }, h('h3', {}, 'Momenti chiave'), ...worst.map(moment)) : '',
-      mine.length ? h('ul', { class: 'counts' }, ...counts) : '',
-    );
+    screen.say(coach(mood, title, h('p', {}, comment), opening && h('p', { class: 'muted' }, opening)), ...gameReport(report));
     drawStrip();
-    screen.actions(primary('Nuova partita', links.restart), plies.length ? button('Rivedi', () => showReview(0)) : '');
+    screen.layout('report', reportOpen);
+    const summary = button('Riepilogo', resume, 'phone-only');
+    screen.actions(
+      imported ? primary('Rivedi le mosse', () => showReview(0)) : primary('Nuova partita', links.restart),
+      imported ? button('Altra partita', links.restart) : '',
+      !imported && !reportOpen && summary,
+      !imported && plies.length > 0 && button('Rivedi', () => showReview(0)),
+    );
   }
 
   evalBar.show(plies.at(-1)?.cp ?? 0, me);

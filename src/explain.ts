@@ -123,7 +123,7 @@ export function moveProblems(fen: string, uci: string): string[] {
 export function openingProblems(history: Move[], move: Move): string[] {
   const mine = history.filter((m) => m.color === move.color);
   const developed = new Set(mine.filter((m) => m.piece === 'n' || m.piece === 'b').map((m) => m.from)).size;
-  if (move.piece === 'k' && !move.isKingsideCastle() && !move.isQueensideCastle()) return ["ti fa perdere l'arrocco"];
+  if (move.piece === 'k' && !move.isKingsideCastle() && !move.isQueensideCastle()) return ["fa perdere il diritto all'arrocco"];
   if (move.piece === 'q' && developed < 2) return ["espone la donna troppo presto: l'avversario si sviluppa attaccandola"];
   if (move.piece === 'n' && 'ah'.includes(move.to[0]!)) return ['porta il cavallo sul bordo, dove controlla poche case'];
   if (move.piece !== 'p' && !move.captured && mine.some((m) => m.to === move.from)) {
@@ -167,8 +167,8 @@ export function explainGood(fen: string, line: string[], theirs = false): string
   return text;
 }
 
-/** Why a move is bad, given the best reply of the opponent. `habits`: see openingProblems. */
-export function explainBad(fen: string, uci: string, reply: string[], habits: string[] = []): string {
+/** Why a move is bad, given the best reply. `habits`: see openingProblems; `theirs`: it was the opponent who played it. */
+export function explainBad(fen: string, uci: string, reply: string[], habits: string[] = [], theirs = false): string {
   const game = new Chess(fen);
   const side = game.turn();
   const { san } = playUci(game, uci);
@@ -178,13 +178,13 @@ export function explainBad(fen: string, uci: string, reply: string[], habits: st
   const [answer] = reply;
   if (answer) {
     const facts = moveFacts(game.fen(), answer);
-    parts.push(`L'avversario risponde ${sanOf(game.fen(), answer)}${facts.length ? `: ${joinList(facts)}` : ''}.`);
+    parts.push(`${theirs ? 'La risposta giusta è' : "L'avversario risponde"} ${sanOf(game.fen(), answer)}${facts.length ? `: ${joinList(facts)}` : ''}.`);
     const { gain, mate } = lineOutcome(fen, [uci, ...reply.slice(0, 5)]);
     const mateNow = facts[0] === 'dà scacco matto';
     if (mate && mate !== side) parts.push(mateNow ? '' : 'E finisce in scacco matto.');
-    else if (gain < 0) parts.push(`Il conto finale: perdi ${points(-gain)} di materiale.`);
-    else if (gain === 0) parts.push('Non perdi subito materiale, ma la tua posizione peggiora.');
-    else parts.push('Qualcosa guadagni, ma avevi molto di meglio.');
+    else if (gain < 0) parts.push(`Il conto finale: ${theirs ? 'perde' : 'perdi'} ${points(-gain)} di materiale.`);
+    else if (gain === 0) parts.push(theirs ? 'Non perde subito materiale, ma la sua posizione peggiora.' : 'Non perdi subito materiale, ma la tua posizione peggiora.');
+    else parts.push(theirs ? 'Qualcosa guadagna, ma aveva molto di meglio.' : 'Qualcosa guadagni, ma avevi molto di meglio.');
   }
   return parts.filter(Boolean).join(' ');
 }
