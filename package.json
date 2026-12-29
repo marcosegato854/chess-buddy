@@ -1,0 +1,30 @@
+{
+  "name": "chess-buddy",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "license": "GPL-3.0-or-later",
+  "scripts": {
+    "dev": "vite",
+    "build": "tsc && vite build",
+    "preview": "vite preview",
+    "test": "vitest run",
+    "build:cases": "node scripts/build-cases.ts",
+    "check:openings": "node scripts/check-openings.ts"
+  },
+  "dependencies": {
+    "@fontsource-variable/nunito": "^6.0.1",
+    "@lichess-org/chessground": "^10.5.0",
+    "chess.js": "^1.4.0"
+  },
+  "devDependencies": {
+    "@types/node": "^26.6.12",
+    "hyparquet": "^1.35.3",
+    "hyparquet-compressors": "^1.1.5",
+    "stockfish": "^19.0.2",
+    "typescript": "^7.1.2",
+    "vite": "^8.4.6",
+    "vite-plugin-pwa": "^2.0.0",
+    "vitest": "^5.1.2"
+  }
+}
