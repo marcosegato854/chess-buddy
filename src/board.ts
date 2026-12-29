@@ -4,8 +4,8 @@ import type { DrawShape } from '@lichess-org/chessground/draw';
 import type { Key } from '@lichess-org/chessground/types';
 import { Chess } from 'chess.js';
 import { h } from './dom.ts';
-import { describeMove } from './explain.ts';
-import { playUci, uciOf } from './moves.ts';
+import { inCheck, passTurn } from './analysis.ts';
+import { uciOf } from './moves.ts';
 
 export type Side = 'white' | 'black';
 export type Mark = 'selected' | 'found' | 'missed' | 'wrong' | 'extra';
@@ -26,13 +26,14 @@ export const badge = (square: string, text: string, fill: string): DrawShape => 
 export class BoardView {
   private ground: Api;
   private onTap: ((square: string) => void) | null = null;
+  private shapes: DrawShape[] = [];
 
   constructor(element: HTMLElement, orientation: Side) {
     this.ground = Chessground(element, {
       orientation,
       animation: { duration: 200 },
       blockTouchScroll: true,
-      drawable: { enabled: false },
+      drawable: { enabled: true },
       premovable: { enabled: false },
       draggable: { showGhost: true },
       movable: { free: false },
@@ -62,6 +63,7 @@ export class BoardView {
     const moves = new Chess(fen).moves({ verbose: true });
     const dests = new Map<Key, Key[]>();
     for (const { from, to } of moves) dests.set(from, [...(dests.get(from) ?? []), to]);
+    this.onTap = (square) => this.showReach(fen, square, dests);
     this.ground.set({
       movable: {
         color: fen.split(' ')[1] === 'w' ? 'white' : 'black',
@@ -89,43 +91,27 @@ export class BoardView {
   }
 
   arrows(shapes: DrawShape[]) {
+    this.shapes = shapes;
     this.ground.setAutoShapes(shapes);
+  }
+
+  orient(side: Side) {
+    this.ground.set({ orientation: side });
+  }
+
+  /** Tapping a piece of the side that is not to move shows where it could go. */
+  private showReach(fen: string, square: string, dests: Map<Key, Key[]>) {
+    const { selected } = this.ground.state;
+    if (selected && dests.get(selected)?.includes(square as Key)) return;
+    const piece = new Chess(fen).get(square as never);
+    const theirs = piece && piece.color !== fen.split(' ')[1] && !inCheck(fen);
+    const reach = theirs ? new Chess(passTurn(fen)).moves({ square: square as never, verbose: true }) : [];
+    this.ground.setAutoShapes(theirs ? [circle(square, 'red'), ...reach.map((move) => circle(move.to, 'red'))] : this.shapes);
   }
 
   destroy() {
     this.ground.destroy();
   }
-}
-
-/** A row of tappable moves: each one shows the position after it and says what the move does. */
-export function lineViewer(board: BoardView, label: string, fen: string, ucis: string[]): HTMLElement {
-  const game = new Chess(fen);
-  const steps: { label: string; fen: string; move?: string; text: string }[] = [
-    { label: 'Inizio', fen, text: 'La posizione di partenza.' },
-  ];
-  for (const uci of ucis) {
-    const before = game.fen();
-    const { san } = playUci(game, uci);
-    steps.push({ label: san, fen: game.fen(), move: uci, text: describeMove(before, uci) || 'Mossa tranquilla.' });
-  }
-  const caption = h('p', { class: 'line-caption' }, 'Tocca le mosse per rivederle una alla volta.');
-  const chips = steps.map((step, i) =>
-    h(
-      'button',
-      {
-        type: 'button',
-        class: 'chip',
-        onclick: () => {
-          board.show(step.fen, step.move);
-          caption.textContent = step.text;
-          document.querySelectorAll('.chip.active').forEach((chip) => chip.classList.remove('active'));
-          chips[i]!.classList.add('active');
-        },
-      },
-      step.label,
-    ),
-  );
-  return h('div', { class: 'line' }, h('span', { class: 'line-label' }, label), h('div', { class: 'chips' }, ...chips), caption);
 }
 
 const ROLE = { p: 'pawn', n: 'knight', b: 'bishop', r: 'rook', q: 'queen', k: 'king' } as const;

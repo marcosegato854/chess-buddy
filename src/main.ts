@@ -3,11 +3,14 @@ import '@lichess-org/chessground/assets/chessground.base.css';
 import '@lichess-org/chessground/assets/chessground.brown.css';
 import '@lichess-org/chessground/assets/chessground.cburnett.css';
 import './style.css';
+import { Chess } from 'chess.js';
 import { LEVEL_RANGE, type Level } from './cases.ts';
 import { actions, h, icon, page, type IconName } from './dom.ts';
-import { gameScreen } from './game-view.ts';
+import { exploreScreen } from './explore-view.ts';
+import { gameScreen, hasOpenGame } from './game-view.ts';
+import { uciOf } from './moves.ts';
 import { dueLines, openingScreen, openingsScreen, trainUrl } from './openings-view.ts';
-import { findOpening } from './openings.ts';
+import { findOpening, lineMoves, type Line, type Opening } from './openings.ts';
 import { coach } from './panda.ts';
 import { loadProgress } from './progress.ts';
 import { puzzleHomeScreen, puzzleScreen } from './puzzle-view.ts';
@@ -18,6 +21,7 @@ const SECTIONS: { id: string; label: string; icon: IconName }[] = [
   { id: 'puzzle', label: 'Puzzle', icon: 'puzzle' },
   { id: 'aperture', label: 'Aperture', icon: 'book' },
   { id: 'partita', label: 'Partita', icon: 'board' },
+  { id: 'esplora', label: 'Esplora', icon: 'explore' },
 ];
 
 const app = document.querySelector<HTMLElement>('#app')!;
@@ -37,24 +41,32 @@ function greeting() {
 function homeScreen() {
   const due = dueLines(loadProgress());
   const [first] = due;
-  const suggestion = first
-    ? {
-        text: `Hai ${due.length === 1 ? 'una linea' : `${due.length} linee`} da ripassare. Bastano un paio di minuti: partiamo da lì?`,
-        href: trainUrl(first.opening, first.line, 'memoria'),
-        label: `Ripassa: ${first.opening.name}`,
-      }
-    : { text: 'Sono Bao, il tuo coach. Scaldiamoci con un puzzle?', href: '#/puzzle/easy', label: 'Inizia un puzzle' };
+  let suggestion = { text: 'Sono Bao, il tuo coach. Scaldiamoci con un puzzle?', href: '#/puzzle/easy', label: 'Inizia un puzzle' };
+  if (hasOpenGame()) {
+    suggestion = { text: 'Hai una partita in sospeso. La finiamo?', href: '#/partita', label: 'Riprendi la partita' };
+  } else if (first) {
+    suggestion = {
+      text: `Hai ${due.length === 1 ? 'una linea' : `${due.length} linee`} da ripassare: bastano un paio di minuti.`,
+      href: trainUrl(first.opening, first.line, 'memoria'),
+      label: `Ripassa: ${first.opening.name}`,
+    };
+  }
 
-  const card = (id: string, name: IconName, title: string, text: string) =>
-    h('a', { class: `card section-card ${id}`, href: `#/${id}` }, icon(name), h('div', {}, h('strong', {}, title), h('span', {}, text)), icon('next'));
+  const tile = (id: string, name: IconName, title: string, text: string) =>
+    h('a', { class: `card tile ${id}`, href: `#/${id}` }, icon(name), h('strong', {}, title), h('span', {}, text));
 
   root.replaceChildren(
     page(
       h('h1', { class: 'brand' }, 'Chess Buddy'),
       h('div', { class: 'welcome' }, coach('happy', greeting(), h('p', {}, suggestion.text), actions(h('a', { class: 'button primary', href: suggestion.href }, suggestion.label)))),
-      card('puzzle', 'puzzle', 'Puzzle', 'Allena l’occhio: pericoli, bersagli, minacce e colpi.'),
-      card('aperture', 'book', 'Aperture', 'Il tuo repertorio, spiegato mossa per mossa.'),
-      card('partita', 'board', 'Partita', 'Gioca contro Stockfish con un voto a ogni mossa.'),
+      h(
+        'div',
+        { class: 'tiles' },
+        tile('puzzle', 'puzzle', 'Puzzle', 'Pericoli, minacce e colpi'),
+        tile('aperture', 'book', 'Aperture', 'Il tuo repertorio, spiegato'),
+        tile('partita', 'board', 'Partita', 'Un voto a ogni mossa'),
+        tile('esplora', 'explore', 'Esplora', 'Muovi tu entrambi i colori'),
+      ),
       h(
         'footer',
         { class: 'muted' },
@@ -66,6 +78,30 @@ function homeScreen() {
       ),
     ),
   );
+}
+
+/** The free board: on its own, from an opening, along a line, or from a position. */
+function openExplore(opening: Opening | undefined, line: Line | undefined, id: string, encodedFen = '', played?: string) {
+  if (opening) {
+    const game = new Chess();
+    for (const san of line ? lineMoves(line) : lineMoves(opening.lines[0]!).slice(0, opening.signature)) game.move(san);
+    return exploreScreen(root, {
+      title: opening.name,
+      back: `#/aperture/${opening.id}`,
+      side: opening.side,
+      moves: game.history({ verbose: true }).map(uciOf),
+      ...(line && played ? { at: Number(played) } : {}),
+    });
+  }
+  if (id === 'fen') {
+    try {
+      const fen = new Chess(decodeURIComponent(encodedFen)).fen();
+      return exploreScreen(root, { title: 'Esplora', back: '#/puzzle', side: fen.split(' ')[1] === 'b' ? 'black' : 'white', fen });
+    } catch {
+      // Not a valid position: fall back to the free board.
+    }
+  }
+  return exploreScreen(root, { title: 'Esplora', back: '#/', side: 'white', persistent: true });
 }
 
 function route() {
@@ -89,10 +125,32 @@ function route() {
     else if (!openingScreen(root, id)) openingsScreen(root);
   } else if (known === 'partita') {
     cleanup = gameScreen(root, opening && line ? { opening, line } : undefined);
+  } else if (known === 'esplora') {
+    cleanup = openExplore(opening, line, id, lineId, mode);
   } else {
     homeScreen();
   }
 }
 
+/** Looks for new versions and switches to them, but never in the middle of a game or a puzzle. */
+function followUpdates() {
+  if (!('serviceWorker' in navigator)) return;
+  let outdated = false;
+  const refresh = () => {
+    if (outdated && !document.querySelector('.game')) location.reload();
+  };
+  if (navigator.serviceWorker.controller) {
+    navigator.serviceWorker.addEventListener('controllerchange', () => {
+      outdated = true;
+      refresh();
+    });
+  }
+  window.addEventListener('hashchange', refresh);
+  document.addEventListener('visibilitychange', () => {
+    if (!document.hidden) void navigator.serviceWorker.getRegistration().then((registration) => registration?.update()).catch(() => {});
+  });
+}
+
 window.addEventListener('hashchange', route);
 route();
+followUpdates();

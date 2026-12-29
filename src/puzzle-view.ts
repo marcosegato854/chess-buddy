@@ -1,14 +1,15 @@
 import { Chess } from 'chess.js';
 import { findWeaknesses, opposite, passTurn, sideToMove, type Weakness } from './analysis.ts';
-import { arrow, badge, BoardView, lineViewer, type Mark } from './board.ts';
+import { arrow, badge, type Mark } from './board.ts';
 import { LEVEL_LABEL, LEVEL_RANGE, loadCases, pickCase, THEME_LABEL, THEME_MEANING, type Case, type Level } from './cases.ts';
-import { actions, button, gameLayout, h, header, icon, onEnter, page, primary } from './dom.ts';
+import { button, h, header, icon, page, primary, tool } from './dom.ts';
 import { evaluate } from './engine.ts';
-import { explainBad, explainGood, explainSquare, explainWeakness, moveFacts, points as pointsText, capitalise } from './explain.ts';
+import { capitalise, describeMove, explainBad, explainGood, explainSquare, explainWeakness, moveFacts, PIECE_NAME, points as pointsText } from './explain.ts';
 import { GRADES } from './grading.ts';
-import { fenAfter, sanOf } from './moves.ts';
+import { fenAfter, playUci, sanOf } from './moves.ts';
 import { coach, type Mood } from './panda.ts';
 import { gradeSquares } from './scoring.ts';
+import { BoardScreen, numbered } from './screen.ts';
 import { addTime, averageMs, formatTime, loadStats, saveStats, Stopwatch } from './timing.ts';
 
 const STEPS = ['Pericolo', 'Bersagli', 'Minaccia', 'Colpo'];
@@ -66,24 +67,21 @@ export function puzzleScreen(root: HTMLElement, level: Level): () => void {
   const clock = h('span', {}, '0:00');
   const clockChip = h('span', { class: 'clock', title: 'Si ferma mentre leggi le spiegazioni' }, icon('clock'), clock);
   const score = h('span', { class: 'score' });
-  const { board: boardElement, panel } = gameLayout(root, `Puzzle · ${LEVEL_LABEL[level]}`, '#/puzzle', score, clockChip);
-  const removeEnter = onEnter(root);
+  const screen = new BoardScreen(root, { title: LEVEL_LABEL[level], back: '#/puzzle', side: 'white', status: [score, clockChip] });
+  const view = screen.board;
   const session = { points: 0, streak: 0 };
   let stopwatch: Stopwatch | null = null;
-  let board: BoardView | null = null;
   let disposed = false;
 
   async function nextCase() {
-    panel.replaceChildren(coach('think', 'Cerco un nuovo caso…'));
+    screen.say(coach('think', 'Cerco un nuovo caso…'));
     try {
       const cases = await loadCases(level);
       if (!disposed) startCase(pickCase(cases, level));
     } catch {
       if (disposed) return;
-      panel.replaceChildren(
-        coach('oops', 'Non trovo le posizioni', h('p', {}, 'Controlla la connessione e riprova.')),
-        actions(primary('Riprova', () => void nextCase())),
-      );
+      screen.say(coach('oops', 'Non trovo le posizioni', h('p', {}, 'Controlla la connessione e riprova.')));
+      screen.actions(primary('Riprova', () => void nextCase()));
     }
   }
 
@@ -93,9 +91,7 @@ export function puzzleScreen(root: HTMLElement, level: Level): () => void {
     const results: number[] = [];
     let answering = true;
     const passed = passTurn(fen);
-    board?.destroy();
-    board = new BoardView(boardElement, me === 'w' ? 'white' : 'black');
-    const view = board;
+    view.orient(me === 'w' ? 'white' : 'black');
     stopwatch?.destroy();
     const timer = new Stopwatch((ms, running) => {
       clock.textContent = formatTime(ms);
@@ -110,12 +106,33 @@ export function puzzleScreen(root: HTMLElement, level: Level): () => void {
         const active = i === (answering ? results.length : results.length - 1);
         return h('li', { class: `${state} ${active ? 'current' : ''}` }, name);
       });
-      panel.replaceChildren(
-        h('ol', { class: 'steps' }, ...progress),
-        coach(mood, title, ...bubble),
-        ...body,
-        actions(...buttons),
-      );
+      screen.above.replaceChildren(h('ol', { class: 'steps' }, ...progress));
+      screen.say(coach(mood, title, ...bubble), ...body);
+      screen.actions(...buttons);
+    }
+
+    const newCaption = () => h('p', { class: 'line-caption' }, 'Scorri le mosse sotto la scacchiera per vedere come continua.');
+
+    /** Puts a line in the move strip; `caption` tells what each move does. */
+    function showLine(from: string, ucis: string[], caption: HTMLElement, active = -1) {
+      const game = new Chess(from);
+      const steps = ucis.map((uci) => {
+        const before = game.fen();
+        const { san, after } = playUci(game, uci);
+        return { uci, san, after, text: describeMove(before, uci) || 'Mossa tranquilla.' };
+      });
+      const labels = numbered(from, steps.map((step) => step.san));
+      const draw = (index: number) => {
+        screen.strip(labels.map((label) => ({ label })), index, (i) => {
+          const step = steps[i];
+          view.show(step?.after ?? from, step?.uci);
+          caption.replaceChildren(...(step ? [h('strong', {}, step.san), ` ${step.text}`] : ['La posizione di partenza.']));
+          caption.scrollIntoView({ block: 'nearest' });
+          draw(i);
+        });
+      };
+      if (ucis.length < 2) caption.textContent = '';
+      draw(active);
     }
 
     function reportCard(square: string, kind: 'found' | 'missed' | 'wrong') {
@@ -124,9 +141,9 @@ export function puzzleScreen(root: HTMLElement, level: Level): () => void {
       return h(
         'li',
         { class: `report ${kind}` },
-        h('div', { class: 'report-head' }, h('strong', {}, title), h('span', { class: 'pill' }, label)),
-        detail && h('p', { class: 'muted' }, detail),
+        h('p', {}, h('strong', {}, title), h('span', { class: 'pill' }, label)),
         h('p', {}, verdict),
+        detail && h('p', { class: 'muted' }, detail),
       );
     }
 
@@ -144,7 +161,13 @@ export function puzzleScreen(root: HTMLElement, level: Level): () => void {
         if (!tapped.delete(square)) tapped.add(square);
         view.mark(new Map([...tapped].map((s): [string, Mark] => [s, 'selected'])));
         confirm.textContent = tapped.size ? `Conferma (${tapped.size})` : 'Nessuno in presa';
+        showTapped();
       });
+      const showTapped = () => {
+        const names = [...tapped].map((s) => capitalise(`${PIECE_NAME[position.get(s as never)!.type]} ${s}`));
+        screen.note(names.join(' · ') || 'Tocca i pezzi sulla scacchiera');
+      };
+      showTapped();
       render('think', title, [h('p', {}, prompt)], [tip('Come li trovo?', hint)], [confirm]);
       timer.start();
 
@@ -157,21 +180,19 @@ export function puzzleScreen(root: HTMLElement, level: Level): () => void {
         view.mark(marks);
         const hanging = weaknesses.filter((w) => w.kind === 'hanging');
         view.arrows(hanging.flatMap((w) => w.attackers.map((from) => arrow(from + w.square, 'red'))));
+        screen.note(hanging.length ? 'Frecce rosse: chi può catturare' : 'Nessun pezzo in presa');
 
         const shown = [...marks].filter((entry): entry is [string, 'found' | 'missed' | 'wrong'] => ['found', 'missed', 'wrong'].includes(entry[1]));
         const missed = shown.some(([, mark]) => mark === 'missed');
         const others = weaknesses.filter((w) => w.kind !== 'hanging');
-        const summaryText = hanging.length === 0
-          ? 'Qui nessun pezzo è in presa: anche saperlo dire è importante.'
-          : `${hanging.length === 1 ? 'Il pezzo in presa era uno' : `I pezzi in presa erano ${hanging.length}`}. Le frecce rosse mostrano chi può catturare.`;
         render(
           result === 1 ? 'cheer' : missed ? 'oops' : 'happy',
           result === 1 ? 'Visto tutto!' : missed ? 'Ti è sfuggito qualcosa' : 'Un falso allarme',
-          [h('p', {}, summaryText)],
           [
+            hanging.length ? '' : h('p', {}, 'Qui nessun pezzo è in presa: anche saperlo dire è importante.'),
             shown.length ? h('ul', { class: 'reports' }, ...shown.map(([square, mark]) => reportCard(square, mark))) : '',
-            others.length ? othersList(others) : '',
           ],
+          [others.length ? othersList(others) : ''],
           [primary('Avanti', next)],
         );
       }
@@ -197,16 +218,20 @@ export function puzzleScreen(root: HTMLElement, level: Level): () => void {
         }
         if (main) text.push(`La minaccia è ${sanOf(passed, main)}. ${explainGood(passed, current.threatLine, true)}`);
         else text.push("L'avversario non ha colpi forti: puoi concentrarti sul tuo piano senza paura.");
+        const caption = newCaption();
+        if (main) showLine(passed, current.threatLine, caption);
+        else screen.note('Nessuna minaccia seria');
         render(
           right ? 'cheer' : 'oops',
           right ? 'Esatto!' : 'Non proprio',
           text.map((t) => h('p', {}, t)),
-          [main ? lineViewer(view, 'Come continuerebbe', passed, current.threatLine) : ''],
+          [main ? caption : ''],
           [primary('Avanti', strikeStep)],
         );
       };
       answering = true;
       view.askMove(passed, answer);
+      screen.note(`Muovi un pezzo ${me === 'w' ? 'nero' : 'bianco'}`);
       render(
         'think',
         'Cosa vuole fare?',
@@ -226,6 +251,7 @@ export function puzzleScreen(root: HTMLElement, level: Level): () => void {
       };
       const ask = () => {
         view.askMove(fen, (uci) => void answer(uci), current.lastMove);
+        screen.note('Muovi un tuo pezzo');
         render(
           'think',
           'Tocca a te',
@@ -250,14 +276,18 @@ export function puzzleScreen(root: HTMLElement, level: Level): () => void {
         view.show(after, uci);
         view.arrows([mark]);
         const explanation = h('p', {}, `Vediamo cosa succede dopo ${sanOf(fen, uci)}…`);
-        render('oops', 'C’è di meglio', [explanation], [], [
+        const caption = newCaption();
+        screen.note('Stockfish sta guardando…');
+        render('oops', 'C’è di meglio', [explanation], [caption], [
           primary('Riprova', ask),
-          button('Mostra la soluzione', giveUp),
+          button('La soluzione', giveUp),
         ]);
         const reply = await evaluate(after).catch(() => null);
         if (disposed || !explanation.isConnected) return;
         explanation.textContent = reply ? explainBad(fen, uci, reply.line) : 'Non è la mossa migliore in questa posizione.';
-        if (reply) view.arrows([mark, arrow(reply.move, 'red')]);
+        if (!reply) return;
+        view.arrows([mark, arrow(reply.move, 'red')]);
+        showLine(fen, [uci, ...reply.line.slice(0, 4)], caption, 0);
       }
       ask();
 
@@ -303,6 +333,7 @@ export function puzzleScreen(root: HTMLElement, level: Level): () => void {
         h('ul', {}, ...STEPS.map((name, i) => h('li', {}, h('span', {}, name), h('strong', {}, formatTime(timer.laps[i] ?? 0))))),
       );
 
+      const caption = newCaption();
       const themes = current.themes.filter((theme) => theme in THEME_LABEL);
       const explained = themes.filter((theme) => theme in THEME_MEANING);
       render(
@@ -310,17 +341,23 @@ export function puzzleScreen(root: HTMLElement, level: Level): () => void {
         `${pointsText(points)} su 100`,
         bubble,
         [
+          caption,
           times,
-          lineViewer(view, 'La soluzione', fen, current.line),
           explained.length
             ? h('div', { class: 'lesson' }, h('h3', {}, 'Da portare a casa'), h('ul', {}, ...explained.slice(0, 2).map((theme) => h('li', {}, h('strong', {}, THEME_LABEL[theme]!), `: ${THEME_MEANING[theme]}`))))
             : '',
           current.blunder
-            ? h('div', { class: 'lesson' }, h('h3', {}, 'Cosa non fare'), h('p', {}, `Nella partita vera è stata giocata ${sanOf(fen, current.blunder[0]!)}. ${capitalise(explainBad(fen, current.blunder[0]!, current.blunder.slice(1)))}`), lineViewer(view, 'L’errore', fen, current.blunder))
+            ? h('div', { class: 'lesson' }, h('h3', {}, 'Cosa non fare'), h('p', {}, `Nella partita vera è stata giocata ${sanOf(fen, current.blunder[0]!)}. ${capitalise(explainBad(fen, current.blunder[0]!, current.blunder.slice(1)))}`), button('Guarda l’errore', () => {
+              view.show(fenAfter(fen, current.blunder![0]!), current.blunder![0]!);
+              showLine(fen, current.blunder!, caption, 0);
+              caption.textContent = 'Sotto la scacchiera ora c’è la variante dell’errore.';
+              caption.scrollIntoView({ block: 'nearest' });
+            }))
             : '',
         ],
-        [primary('Prossimo caso', () => void nextCase())],
+        [primary('Prossimo caso', () => void nextCase()), tool('explore', 'Esplora', `#/esplora/fen/${encodeURIComponent(fen)}`)],
       );
+      showLine(fen, current.line, caption, shown === best ? 0 : -1);
     }
 
     squaresStep(
@@ -341,8 +378,7 @@ export function puzzleScreen(root: HTMLElement, level: Level): () => void {
   void nextCase();
   return () => {
     disposed = true;
-    removeEnter();
     stopwatch?.destroy();
-    board?.destroy();
+    screen.destroy();
   };
 }

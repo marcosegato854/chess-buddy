@@ -8,6 +8,9 @@ import { exportProgress, importProgress, lineKey, loadProgress, MAX_LEVEL, saveP
 export type TrainMode = 'impara' | 'memoria';
 
 export const trainUrl = (opening: Opening, line: Line, mode: TrainMode) => `#/aperture/${opening.id}/${line.id}/${mode}`;
+/** Free board from the opening, or from a line after the given number of half-moves. */
+export const exploreUrl = (opening: Opening, line?: Line, played?: number) =>
+  `#/esplora/${opening.id}${line ? `/${line.id}/${played ?? lineMoves(line).length}` : ''}`;
 export const practiceUrl = (opening: Opening, line: Line) => `#/partita/${opening.id}/${line.id}`;
 
 export function dueLines(progress: Progress, now = Date.now()): { opening: Opening; line: Line }[] {
@@ -141,7 +144,7 @@ export function openingScreen(root: HTMLElement, id: string): boolean {
   root.replaceChildren(
     header(opening.name, '#/aperture'),
     page(
-      h('div', { class: 'opening-hero' }, preview(opening), h('div', {}, h('p', { class: 'lead' }, opening.tagline), actions(h('a', { class: 'button primary', href: trainUrl(opening, next.line, next.mode) }, next.label)))),
+      h('div', { class: 'opening-hero' }, preview(opening), h('div', {}, h('p', { class: 'lead' }, opening.tagline), actions(h('a', { class: 'button primary', href: trainUrl(opening, next.line, next.mode) }, next.label), h('a', { class: 'button', href: exploreUrl(opening) }, 'Esplora liberamente')))),
       coach('happy', 'Le idee da ricordare', h('ul', {}, ...opening.plan.map((idea) => h('li', {}, idea)))),
       h('h2', {}, 'Le linee, una alla volta'),
       h('ol', { class: 'path' }, ...opening.lines.map(lineCard)),

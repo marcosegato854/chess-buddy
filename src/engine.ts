@@ -1,4 +1,4 @@
-﻿import { createCollector, type ScoredMove } from './uci.ts';
+import { createCollector, type ScoredMove } from './uci.ts';
 
 const ENGINE_FILE = 'engine/stockfish-19-lite-single.js';
 
@@ -40,15 +40,25 @@ export function analyse(fen: string, limits: SearchLimits): Promise<ScoredMove[]
   return result;
 }
 
-const evaluations = new Map<string, Promise<ScoredMove | null>>();
+const evaluations = new Map<string, Promise<ScoredMove[]>>();
+const CANDIDATES = 3;
 
-/** Best move and score of a position at full strength. Results are cached. */
-export function evaluate(fen: string): Promise<ScoredMove | null> {
-  let result = evaluations.get(fen);
+function cached(fen: string, moves: number): Promise<ScoredMove[]> {
+  const key = `${moves}|${fen}`;
+  let result = evaluations.get(key);
   if (!result) {
-    result = analyse(fen, { depth: 14 }).then((moves) => moves[0] ?? null);
-    result.catch(() => evaluations.delete(fen));
-    evaluations.set(fen, result);
+    result = analyse(fen, { depth: 14, moves });
+    result.catch(() => evaluations.delete(key));
+    evaluations.set(key, result);
   }
   return result;
+}
+
+/** The best few moves of a position at full strength, best first. Results are cached. */
+export const candidates = (fen: string) => cached(fen, CANDIDATES);
+
+/** Best move and score of a position at full strength; null when the game is over. */
+export async function evaluate(fen: string): Promise<ScoredMove | null> {
+  const known = evaluations.has(`${CANDIDATES}|${fen}`) ? CANDIDATES : 1;
+  return (await cached(fen, known))[0] ?? null;
 }

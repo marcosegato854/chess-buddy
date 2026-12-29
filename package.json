@@ -10,7 +10,8 @@
     "preview": "vite preview",
     "test": "vitest run",
     "build:cases": "node scripts/build-cases.ts",
-    "check:openings": "node scripts/check-openings.ts"
+    "check:openings": "node scripts/check-openings.ts",
+    "build:book": "node scripts/build-book.ts"
   },
   "dependencies": {
     "@fontsource-variable/nunito": "^6.0.1",

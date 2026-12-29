@@ -47,11 +47,19 @@ export function pickMove(moves: ScoredMove[], temperature: number, random = Math
   return best.move;
 }
 
+/** Who stands better, from White's score. */
+export function describeWhiteEval(cp: number): string {
+  const size = Math.abs(cp);
+  if (size < 60) return 'In equilibrio';
+  const who = cp > 0 ? 'il Bianco' : 'il Nero';
+  return size < 150 ? `Un po’ meglio ${who}` : size < 400 ? `Meglio ${who}` : `Vince ${who}`;
+}
+
+/** The same, from the point of view of the player. */
 export function describeEval(cp: number): string {
   const size = Math.abs(cp);
-  if (size < 60) return 'Posizione in equilibrio';
-  const who = cp > 0 ? 'Sei' : "L'avversario è";
-  if (size < 150) return `${who} leggermente meglio`;
-  if (size < 400) return `${who} in vantaggio`;
-  return `${who} in netto vantaggio`;
+  if (size < 60) return 'In equilibrio';
+  if (size < 150) return cp > 0 ? 'Stai un po’ meglio' : 'Sta un po’ meglio lui';
+  if (size < 400) return cp > 0 ? 'Sei in vantaggio' : 'È in vantaggio lui';
+  return cp > 0 ? 'Stai vincendo' : 'Sta vincendo lui';
 }

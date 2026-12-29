@@ -1,4 +1,4 @@
-type Child = Node | string | null | undefined | false;
+export type Child = Node | string | null | undefined | false;
 
 interface Props {
   class?: string;
@@ -36,6 +36,13 @@ const ICONS = {
   back: '<path d="M15 5l-7 7 7 7"/>',
   clock: '<circle cx="12" cy="13" r="7.500"/><path d="M12 9v4l2.500 2M9.500 2.500h5"/>',
   next: '<path d="M9 5l7 7-7 7"/>',
+  explore: '<path d="M9.5 3.5h5M10.5 3.5v6L5 18.500A1.500 1.500 0 0 0 6.300 20.500h11.400a1.500 1.500 0 0 0 1.300-2L13.500 9.500v-6M7.800 14.500h8.400"/>',
+  hint: '<path d="M9 17.500h6M10 20.500h4M8.500 14.500a5.800 5.800 0 1 1 7 0c-.6.5-.9 1.200-.9 3H9.400c0-1.800-.3-2.500-.9-3z"/>',
+  undo: '<path d="M8.500 5L4.500 9l4 4M4.500 9H14a5.500 5.500 0 0 1 0 11H9"/>',
+  flag: '<path d="M6 21V4M6 4.500c4-2 7 2 12 0v9c-5 2-8-2-12 0"/>',
+  flip: '<path d="M7.500 4v15M7.500 4L4 7.500M7.500 4L11 7.500M16.500 20V5M16.500 20L13 16.500M16.500 20l3.500-3.500"/>',
+  restart: '<path d="M5 12a7 7 0 1 0 2.300-5.200M5 4v4h4"/>',
+  eye: '<path d="M2.500 12S6 5.500 12 5.500 21.500 12 21.500 12 18 18.500 12 18.500 2.500 12 2.500 12z"/><circle cx="12" cy="12" r="2.800"/>',
 };
 export type IconName = keyof typeof ICONS;
 
@@ -45,42 +52,26 @@ export const icon = (name: IconName) =>
 export const button = (label: string, onclick: () => void, className = '') =>
   h('button', { type: 'button', class: `button ${className}`, onclick }, label);
 
+/** Compact command with an icon, for the bar under the board. */
+export const tool = (name: IconName, label: string, onclick: (() => void) | string, disabled = false) => {
+  const key = { back: '←', next: '→' }[name as string];
+  const content = [icon(name), h('span', {}, label, key && h('kbd', {}, key))];
+  if (typeof onclick === 'string') return h('a', { class: 'tool', href: onclick }, ...content);
+  return h('button', { type: 'button', class: 'tool', onclick, disabled }, ...content);
+};
+
 export const primary = (label: string, onclick: () => void) => button(label, onclick, 'primary');
 
 export const actions = (...children: Child[]) => h('div', { class: 'actions' }, ...children);
 
-export const header = (title: string, back?: string, ...extra: Child[]) =>
+export const header = (title: string, back?: string | (() => void), ...extra: Child[]) =>
   h(
     'header',
     { class: 'topbar' },
-    back && h('a', { href: back, class: 'back', 'aria-label': 'Indietro' }, icon('back')),
+    typeof back === 'string' && h('a', { href: back, class: 'back', 'aria-label': 'Indietro' }, icon('back')),
+    typeof back === 'function' && h('button', { type: 'button', onclick: back, class: 'back', 'aria-label': 'Indietro' }, icon('back')),
     h('h1', {}, title),
     h('div', { class: 'status' }, ...extra),
   );
 
 export const page = (...children: Child[]) => h('main', { class: 'page' }, ...children);
-
-/** Header, board and side panel shared by every screen with a chessboard. */
-export function gameLayout(root: HTMLElement, title: string, back: string, ...status: Child[]) {
-  const board = h('div', { class: 'board' });
-  const aboveBoard = h('div', { class: 'above-board' });
-  const panel = h('section', { class: 'panel', 'aria-live': 'polite' });
-  new MutationObserver(() => {
-    panel.scrollTop = 0;
-  }).observe(panel, { childList: true });
-  root.replaceChildren(
-    header(title, back, ...status),
-    h('main', { class: 'game' }, h('div', { class: 'board-area' }, aboveBoard, board), panel),
-  );
-  return { board, aboveBoard, panel };
-}
-
-/** Enter triggers the main action of the screen, unless a control is already focused. */
-export function onEnter(root: HTMLElement): () => void {
-  const listener = (event: KeyboardEvent) => {
-    if (event.key !== 'Enter' || (event.target as HTMLElement).closest('button, a, input, summary')) return;
-    root.querySelector<HTMLButtonElement>('.panel .primary')?.click();
-  };
-  document.addEventListener('keydown', listener);
-  return () => document.removeEventListener('keydown', listener);
-}
